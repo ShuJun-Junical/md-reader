@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>%VITE_APP_TITLE%</title>
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="纯前端 Markdown 阅读器">
+
+<noscript><style>.md-status{display:none}</style></noscript>
+<script>
+(function () {
+  "use strict";
+
+  var MAX_BYTES = 10 * 1024 * 1024;
+  var TIMEOUT_MS = 20000;
+  var cfg = window.__APP_CONFIG__ = {
+    hostMode: "%VITE_APP_HOST_MODE%",
+    hostDomains: "%VITE_APP_HOST_DOMAINS%".split(",").map(function (item) {
+      return item.trim();
+    }).filter(Boolean),
+    defaultDoc: "%VITE_APP_DEFAULT_DOC%" || null,
+    errorsVerbose: %VITE_APP_ERRORS_VERBOSE%
+  };
+  var state = window.__mdViewer = {
+    phase: "boot",
+    fetchPromise: null,
+    retry: null
+  };
+
+
+  function hostMatches(host, domain) {
+    var d = String(domain || "").trim().toLowerCase().replace(/^\.+/, "").replace(/\.$/, "");
+    if (!d) return false;
+    var h = String(host || "").toLowerCase().replace(/\.$/, "");
+    return h === d || h.slice(-(d.length + 1)) === "." + d;
+  }
+
+  function blocked(url) {
+    if (url.origin === location.origin) return false;
+    var listed = cfg.hostDomains.some(function (domain) {
+      return hostMatches(url.hostname, domain);
+    });
+    return cfg.hostMode === "deny" ? listed : !listed;
+  }
+
+  function createError(kind, detail, extra) {
+    var error = new Error(kind + (detail ? ": " + detail : ""));
+    error.kind = kind;
+    if (detail) error.detail = detail;
+    if (extra) {
+      if (extra.status != null) error.status = extra.status;
+      if (extra.url) error.url = extra.url;
+      if (extra.retryable) error.retryable = true;
+    }
+    return error;
+  }
+
+  function start(raw) {
+    var url;
+    try {
+      url = new URL(raw, location.href);
+    } catch (error) {
+      return Promise.resolve({ error: createError("invalid-url", raw) });
+    }
+
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return Promise.resolve({ error: createError("invalid-protocol", url.href) });
+    }
+
+    if (blocked(url)) {
+      return Promise.resolve({ error: createError("blocked-host", url.hostname) });
+    }
+
+    var maxBytes = MAX_BYTES;
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, TIMEOUT_MS);
+
+    return fetch(url.href, {
+      method: "GET",
+      mode: "cors",
+      credentials: "omit",
+      signal: controller.signal,
+      headers: { "Accept": "text/markdown, text/plain, */*" }
+    }).then(function (response) {
+      if (!response.ok) {
+        throw createError("http", "HTTP " + response.status + " " + (response.statusText || ""), {
+          status: response.status,
+          url: response.url || url.href,
+          retryable: response.status >= 500
+        });
+      }
+      var contentLength = Number(response.headers.get("Content-Length") || 0);
+      if (contentLength > maxBytes) {
+        throw createError("too-large", "文档超过大小限制", { url: url.href });
+      }
+      return response.text().then(function (text) {
+        if (text.length > maxBytes) {
+          throw createError("too-large", "文档超过大小限制", { url: url.href });
+        }
+        return { text: text, url: response.url || url.href };
+      });
+    }).catch(function (error) {
+      if (error && error.kind) return { error: error };
+      if (error && error.name === "AbortError") {
+        return {
+          error: createError("timeout", "请求超过 " + Math.round(TIMEOUT_MS / 1000) + " 秒", {
+            url: url.href,
+            retryable: true
+          })
+        };
+      }
+      return {
+        error: createError("network", error && error.message ? error.message : String(error), {
+          url: url.href,
+          retryable: true
+        })
+      };
+    }).finally(function () {
+      clearTimeout(timer);
+    });
+  }
+
+  function load(raw) {
+    state.phase = "loading";
+    state.fetchPromise = start(raw);
+    state.retry = function () { return load(raw); };
+    return state.fetchPromise;
+  }
+
+  var raw = new URLSearchParams(location.search).get("u");
+
+  if (raw) {
+    load(raw);
+  } else if (cfg.defaultDoc) {
+    var next = new URL(location.href);
+    next.searchParams.set("u", cfg.defaultDoc);
+    location.replace(next.href);
+  } else {
+    state.phase = "idle";
+  }
+
+  setTimeout(function () {
+    if (state.phase !== "boot") return;
+    var host = document.getElementById("content");
+    if (host) {
+      host.hidden = false;
+      host.textContent = "";
+      var status = document.createElement("p");
+      status.className = "md-status";
+      status.textContent = "文档加载失败";
+      host.appendChild(status);
+    }
+    state.phase = "error";
+  }, 25000);
+})();
+</script>
+<link rel="stylesheet" href="/src/styles.css">
+</head>
+
+<body>
+<a class="skip-link" href="#content">跳到正文</a>
+
+<noscript>
+  <div class="layout">
+    <main class="main">
+      <article class="markdown-body">
+        <p>此页面需要启用 JavaScript 才能显示文档。</p>
+      </article>
+    </main>
+  </div>
+</noscript>
+
+<div class="layout">
+  <main class="main">
+    <section id="picker" class="picker" hidden aria-label="选择 Markdown 文件">
+      <div class="picker-box">
+        <h1 class="picker-title">Markdown 阅读器</h1>
+        <p class="picker-text">选择或拖入 Markdown 文件，文件只在本地解析，不会上传。</p>
+        <button id="pick-button" class="picker-button" type="button">选择文件</button>
+        <input id="file-input" type="file" accept=".md,.markdown,.mdown,.txt,text/markdown,text/plain" hidden>
+        <p class="picker-hint">支持 .md / .markdown / .txt</p>
+      </div>
+    </section>
+
+    <article id="content" class="markdown-body" hidden>
+      <p class="md-status">正在加载文档…</p>
+    </article>
+  </main>
+
+  <aside id="toc" class="toc" hidden aria-label="目录">
+    <div class="toc-title">目录</div>
+    <nav id="toc-nav"></nav>
+  </aside>
+</div>
+
+<script type="module" src="/src/app.ts"></script>
+
+<script nomodule>
+(function () {
+  var host = document.getElementById("content");
+  if (host) {
+    host.hidden = false;
+    host.textContent = "";
+    var status = document.createElement("p");
+    status.className = "md-status";
+    status.textContent = "浏览器版本过低，请升级浏览器";
+    host.appendChild(status);
+  }
+  if (window.__mdViewer) window.__mdViewer.phase = "error";
+})();
+</script>
+</body>
+</html>
