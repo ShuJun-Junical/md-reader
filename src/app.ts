@@ -4,7 +4,12 @@ import {
   type BootResult,
   type LoadedDocument
 } from "./contracts.ts";
-import { createFileSource } from "./source.ts";
+import {
+  createFileSource,
+  createTextSource,
+  pickPlainTextFile,
+  utf8ByteLength
+} from "./source.ts";
 
 type Phase = "boot" | "idle" | "loading" | "ready" | "error";
 type RendererModule = typeof import("./render.ts");
@@ -18,6 +23,7 @@ const toc = document.getElementById("toc") as HTMLElement;
 const tocNav = document.getElementById("toc-nav") as HTMLElement;
 const fileInput = document.getElementById("file-input") as HTMLInputElement;
 const pickButton = document.getElementById("pick-button") as HTMLButtonElement;
+const pasteShortcut = document.getElementById("paste-shortcut");
 
 const bootState = window.__mdViewer;
 
@@ -180,6 +186,34 @@ function handleFile(file: File): void {
   void runLoad(source.load(), token, "正在读取文件…", function () { handleFile(file); });
 }
 
+function handleText(text: string): void {
+  const token = ++loadToken;
+  const source = createTextSource(text, { maxBytes: MAX_FILE_BYTES });
+  void runLoad(source.load(), token, "正在解析内容…", function () { handleText(text); });
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  return target.tagName === "INPUT" || target.tagName === "TEXTAREA";
+}
+
+function extractClipboardFiles(data: DataTransfer): File[] {
+  if (data.files && data.files.length > 0) {
+    return Array.from(data.files);
+  }
+  if (data.items && data.items.length > 0) {
+    const files: File[] = [];
+    for (const item of Array.from(data.items)) {
+      if (item.kind !== "file") continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+    return files;
+  }
+  return [];
+}
+
 function loadRenderer(): Promise<RendererModule> {
   if (!rendererPromise) rendererPromise = import("./render.ts");
   return rendererPromise;
@@ -187,6 +221,11 @@ function loadRenderer(): Promise<RendererModule> {
 
 function bindPicker(): void {
   if (config.defaultDoc) return;
+
+  if (pasteShortcut) {
+    const isMac = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
+    pasteShortcut.textContent = isMac ? "⌘V" : "Ctrl+V";
+  }
 
   pickButton.addEventListener("click", function () {
     fileInput.click();
@@ -201,18 +240,54 @@ function bindPicker(): void {
   function onDrop(event: DragEvent): void {
     event.preventDefault();
     picker.classList.remove("is-dragging");
+    if (phase !== "idle") return;
     const file = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files[0] : null;
     if (file) handleFile(file);
   }
 
+  function onPaste(event: ClipboardEvent): void {
+    if (phase !== "idle" || isEditableTarget(event.target)) return;
+    const data = event.clipboardData;
+    if (!data) return;
+
+    const files = extractClipboardFiles(data);
+    if (files.length > 0) {
+      event.preventDefault();
+      void (async function () {
+        const file = await pickPlainTextFile(files, MAX_FILE_BYTES);
+        if (phase !== "idle") return;
+        if (!file) {
+          console.info("[md-viewer] 剪贴板中的文件不是支持的纯文本文件或超出大小限制，已忽略");
+          return;
+        }
+        handleFile(file);
+      })();
+      return;
+    }
+
+    const text = data.getData("text/plain");
+    if (!text || !text.trim()) {
+      console.info("[md-viewer] 剪贴板为空，已忽略粘贴");
+      return;
+    }
+    if (utf8ByteLength(text) > MAX_FILE_BYTES) {
+      console.warn("[md-viewer] 粘贴文本超过 10 MB 上限，已忽略");
+      return;
+    }
+
+    event.preventDefault();
+    handleText(text);
+  }
+
   window.addEventListener("dragover", function (event) {
     event.preventDefault();
-    picker.classList.add("is-dragging");
+    if (phase === "idle") picker.classList.add("is-dragging");
   });
   window.addEventListener("dragleave", function () {
     picker.classList.remove("is-dragging");
   });
   window.addEventListener("drop", onDrop);
+  window.addEventListener("paste", onPaste);
 }
 
 function init(): void {

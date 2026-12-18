@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import { full as emojiFull } from "markdown-it-emoji";
 import { analyze, buildMarkdown, extractTitle } from "../src/markdown.ts";
 import { ViewerError, describeError } from "../src/contracts.ts";
-import { createFileSource } from "../src/source.ts";
+import {
+  createFileSource,
+  createTextSource,
+  isPlainTextBytes,
+  isPlainTextFile,
+  pickPlainTextFile,
+  utf8ByteLength
+} from "../src/source.ts";
 
 function need(text) {
   return analyze(text).need;
@@ -101,4 +108,55 @@ test("describeError：详细 / 简短", () => {
   assert.equal(verbose.title, "服务器返回 HTTP 404");
   const terse = describeError(error, false);
   assert.equal(terse.title, "文档加载失败");
+});
+
+test("isPlainTextBytes：识别 UTF-8 文本并拒绝 NUL 与非法字节序列", () => {
+  assert.equal(isPlainTextBytes(new Uint8Array(0)), true);
+  assert.equal(isPlainTextBytes(new TextEncoder().encode("# 标题\n\n正文")), true);
+  assert.equal(isPlainTextBytes(new Uint8Array([0x41, 0x00, 0x42])), false);
+  assert.equal(isPlainTextBytes(new Uint8Array([0xff, 0xfe, 0x00])), false);
+  assert.equal(isPlainTextBytes(new Uint8Array([0x80, 0x81])), false);
+  // 3 字节中文字符 "中" (E4 B8 AD) 在截断边界被拆开时，stream: true 应视为合法文本
+  assert.equal(isPlainTextBytes(new Uint8Array([0xe4, 0xb8])), true);
+});
+
+test("isPlainTextFile：自动区分纯文本文件与二进制文件", async () => {
+  const mdEmptyMime = new File(["# Title\n\n内容"], "notes.md", { type: "" });
+  const txtFile = new File(["plain text"], "readme.txt", { type: "text/plain" });
+  const noExtText = new File(["hello world"], "README", { type: "" });
+  const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "photo.png", { type: "image/png" });
+  const pdfEmptyMime = new File(["%PDF-1.4"], "doc.pdf", { type: "" });
+  const fakeMd = new File([new Uint8Array([0x89, 0x50, 0x00, 0x01])], "fake.md", { type: "" });
+
+  assert.equal(await isPlainTextFile(mdEmptyMime), true);
+  assert.equal(await isPlainTextFile(txtFile), true);
+  assert.equal(await isPlainTextFile(noExtText), true);
+  assert.equal(await isPlainTextFile(pngFile), false);
+  assert.equal(await isPlainTextFile(pdfEmptyMime), false);
+  assert.equal(await isPlainTextFile(fakeMd), false);
+});
+
+test("pickPlainTextFile：跳过二进制与超限文件，选择首个合法纯文本文件", async () => {
+  const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "a.png", { type: "image/png" });
+  const tooBig = new File(["1234567890"], "big.md", { type: "" });
+  const valid = new File(["# ok"], "ok.md", { type: "" });
+
+  const picked = await pickPlainTextFile([png, tooBig, valid], 8);
+  assert.equal(picked, valid);
+
+  const none = await pickPlainTextFile([png, tooBig], 8);
+  assert.equal(none, null);
+});
+
+test("createTextSource：读取纯文本且无 fallbackTitle，按 UTF-8 字节校验上限", async () => {
+  const doc = await createTextSource("# Hello", { maxBytes: 100 }).load();
+  assert.equal(doc.text, "# Hello");
+  assert.equal(doc.baseUrl, null);
+  assert.equal(doc.fallbackTitle, undefined);
+
+  assert.equal(utf8ByteLength("中文"), 6);
+  await assert.rejects(
+    () => createTextSource("中文", { maxBytes: 5 }).load(),
+    /too-large/
+  );
 });
