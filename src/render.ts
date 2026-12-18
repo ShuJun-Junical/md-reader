@@ -8,6 +8,7 @@ import {
   type MarkdownLibs
 } from "./markdown.ts";
 import { observeMermaid, resetMermaid } from "./mermaid.ts";
+import { normalizeMarkdown } from "./compat.ts";
 import type { HeavyNeed, RenderOptions } from "./contracts.ts";
 
 /* =========================================================================
@@ -432,7 +433,7 @@ function buildToc(root: HTMLElement, toc: HTMLElement, tocNav: HTMLElement): voi
  * ========================================================================= */
 
 export async function renderDocument(options: RenderOptions): Promise<boolean> {
-  const text = stripFrontmatter(options.text);
+  const text = normalizeMarkdown(stripFrontmatter(options.text));
   const { need, tokens } = analyze(text);
   const libs = await loadHeavy(need);
 

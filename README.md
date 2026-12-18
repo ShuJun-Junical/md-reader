@@ -11,6 +11,7 @@ pnpm build
 ```
 
 - 根路径：选择、拖入 `.md` / `.markdown` / `.txt`，或使用快捷键粘贴纯文本文件 / 纯文本内容。
+- 兼容预处理：内置 [Markdown 兼容预处理规则](docs/compat.md)，自动修复外部来源（如 AI 客户端复制）的常见非规范格式。
 - 远程文档：`/?u=https://example.com/doc.md`，目标站点需要允许 CORS。
 - 上限 10 MB，超时 20 秒。
 - `example.md` 是完整测试文档，仅 dev server 可见，不进入构建产物。

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { full as emojiFull } from "markdown-it-emoji";
 import { analyze, buildMarkdown, extractTitle } from "../src/markdown.ts";
+import { fixBrokenTableRows, normalizeMarkdown } from "../src/compat.ts";
 import { ViewerError, describeError } from "../src/contracts.ts";
 import {
   createFileSource,
@@ -159,4 +160,90 @@ test("createTextSource：读取纯文本且无 fallbackTitle，按 UTF-8 字节�
     () => createTextSource("中文", { maxBytes: 5 }).load(),
     /too-large/
   );
+});
+
+test("compat: 修复表格内 <br>\\n\\n<br> 断行并保留 <br><br>", () => {
+  const dirty = [
+    "| 玩法结构 | 代表案例 | 核心运作逻辑 | 主要拉动指标 |",
+    "| --- | --- | --- | --- |",
+    "| **纯线性收集进度条**<br>",
+    "",
+    "<br>*(Cascade / Milestone)* | *Royal Match*<br>",
+    "",
+    "<br>*Homescapes* | 零学习成本 | **单次在线时长** |",
+    "| **独立副玩法清障营救**<br>",
+    "",
+    "<br>*(Dig / Expedition)* | *Gardenscapes*<br>",
+    "",
+    "<br>*Royal Match* | 独立场景清障碍 | **中长留存** |",
+    "| **连胜风险爬塔** | *Balloon Rise* | 失败重置进度 | **局内付费率** |",
+    "| **好友合作共建** | *Pearls of Atlantis* | 组队共用进度条 | **社交促活** |"
+  ].join("\n");
+
+  const fixed = normalizeMarkdown(dirty);
+  const html = buildMarkdown({}).render(fixed);
+
+  assert.match(fixed, /\*\*纯线性收集进度条\*\*<br><br>\*\(Cascade \/ Milestone\)\*/);
+  assert.match(html, /<table>/);
+  const tbodyMatch = html.match(/<tbody>([\s\S]*?)<\/tbody>/);
+  assert.ok(tbodyMatch);
+  assert.equal((tbodyMatch[1].match(/<tr>/g) || []).length, 4);
+});
+
+test("compat: 表格单元格内纯裸换行合并时补 <br>", () => {
+  const dirty = [
+    "| 项目 | 备注 |",
+    "| --- | --- |",
+    "| 第一行",
+    "第二行 | 正常内容 |"
+  ].join("\n");
+
+  const fixed = fixBrokenTableRows(dirty);
+  assert.equal(
+    fixed,
+    "| 项目 | 备注 |\n| --- | --- |\n| 第一行<br>第二行 | 正常内容 |"
+  );
+  assert.match(buildMarkdown({}).render(fixed), /<table>/);
+});
+
+test("compat: 跳过围栏代码块内的表格文本", () => {
+  const codeBlock = [
+    "```markdown",
+    "| A | B |",
+    "| --- | --- |",
+    "| 1<br>",
+    "",
+    "<br>2 | 3 |",
+    "```"
+  ].join("\n");
+
+  assert.equal(fixBrokenTableRows(codeBlock), codeBlock);
+});
+
+test("compat: 无法凑齐列数时安全放弃合并，不吞并后续正文", () => {
+  const broken = [
+    "| A | B |",
+    "| --- | --- |",
+    "| 未闭合行",
+    "",
+    "# 后续标题",
+    "正常段落"
+  ].join("\n");
+
+  assert.equal(fixBrokenTableRows(broken), broken);
+});
+
+test("compat: 行内代码与转义管道符不影响列数判断", () => {
+  const valid = [
+    "| 语法 | 说明 |",
+    "| --- | --- |",
+    "| `a | b` | a \\| b |"
+  ].join("\n");
+
+  assert.equal(fixBrokenTableRows(valid), valid);
+});
+
+test("compat: 支持按需关闭 brokenTableRows 规则", () => {
+  const dirty = "| A | B |\n| --- | --- |\n| 1<br>\n\n<br>2 | 3 |";
+  assert.equal(normalizeMarkdown(dirty, { brokenTableRows: false }), dirty);
 });
